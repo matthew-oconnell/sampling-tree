@@ -71,8 +71,28 @@ public:
         
         // Interpolate using corner values
         return interpolate(leaf, clamped_point);
-    }
-    
+    }    
+    /**
+     * @brief Compute the gradient of the cached function at a point
+     * 
+     * @param point Query point
+     * @return Gradient vector at the point
+     */
+    Point gradient(const Point& point) const {
+        // Clamp point to bounds
+        Point clamped_point = clampToBounds(point);
+        
+        // Find the leaf containing this point
+        const TreeNode* leaf = findLeaf(root_.get(), clamped_point);
+        
+        if (!leaf) {
+            Point result;
+            result.fill(std::numeric_limits<double>::quiet_NaN());
+            return result;
+        }
+        
+        return computeGradient(leaf, clamped_point);
+    }    
     /**
      * @brief Get the maximum depth of the tree
      */
@@ -355,6 +375,77 @@ private:
      */
     double interpolate(const TreeNode* leaf, const Point& point) const {
         return interpolateFromCorners(leaf->corner_values, point, leaf->bounds);
+    }
+    
+    /**
+     * @brief Compute gradient at a point within a leaf
+     */
+    Point computeGradient(const TreeNode* leaf, const Point& point) const {
+        const Point& min = leaf->bounds.getMin();
+        const Point& max = leaf->bounds.getMax();
+        
+        // Compute normalized coordinates [0, 1]
+        Point t;
+        for (size_t i = 0; i < N; ++i) {
+            t[i] = (point[i] - min[i]) / (max[i] - min[i]);
+            t[i] = std::max(0.0, std::min(1.0, t[i]));
+        }
+        
+        Point grad;
+        
+        if constexpr (N == 2) {
+            // Bilinear interpolation gradient
+            double v00 = leaf->corner_values[0];
+            double v10 = leaf->corner_values[1];
+            double v01 = leaf->corner_values[2];
+            double v11 = leaf->corner_values[3];
+            
+            // df/dt_x = (v10 - v00)*(1-ty) + (v11 - v01)*ty
+            double df_dtx = (v10 - v00) * (1.0 - t[1]) + (v11 - v01) * t[1];
+            
+            // df/dt_y = (v01 - v00)*(1-tx) + (v11 - v10)*tx
+            double df_dty = (v01 - v00) * (1.0 - t[0]) + (v11 - v10) * t[0];
+            
+            // Transform from normalized to world coordinates
+            grad[0] = df_dtx / (max[0] - min[0]);
+            grad[1] = df_dty / (max[1] - min[1]);
+            
+        } else if constexpr (N == 3) {
+            // Trilinear interpolation gradient
+            double c000 = leaf->corner_values[0];
+            double c100 = leaf->corner_values[1];
+            double c010 = leaf->corner_values[2];
+            double c110 = leaf->corner_values[3];
+            double c001 = leaf->corner_values[4];
+            double c101 = leaf->corner_values[5];
+            double c011 = leaf->corner_values[6];
+            double c111 = leaf->corner_values[7];
+            
+            // df/dt_x = sum of terms with x-derivative
+            double df_dtx = (c100 - c000) * (1.0 - t[1]) * (1.0 - t[2]) +
+                           (c110 - c010) * t[1] * (1.0 - t[2]) +
+                           (c101 - c001) * (1.0 - t[1]) * t[2] +
+                           (c111 - c011) * t[1] * t[2];
+            
+            // df/dt_y = sum of terms with y-derivative
+            double df_dty = (c010 - c000) * (1.0 - t[0]) * (1.0 - t[2]) +
+                           (c110 - c100) * t[0] * (1.0 - t[2]) +
+                           (c011 - c001) * (1.0 - t[0]) * t[2] +
+                           (c111 - c101) * t[0] * t[2];
+            
+            // df/dt_z = sum of terms with z-derivative
+            double df_dtz = (c001 - c000) * (1.0 - t[0]) * (1.0 - t[1]) +
+                           (c101 - c100) * t[0] * (1.0 - t[1]) +
+                           (c011 - c010) * (1.0 - t[0]) * t[1] +
+                           (c111 - c110) * t[0] * t[1];
+            
+            // Transform from normalized to world coordinates
+            grad[0] = df_dtx / (max[0] - min[0]);
+            grad[1] = df_dty / (max[1] - min[1]);
+            grad[2] = df_dtz / (max[2] - min[2]);
+        }
+        
+        return grad;
     }
     
     /**
